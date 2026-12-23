@@ -1,4 +1,6 @@
+import threading
 import av
+import numpy as np
 import streamlit as st
 from streamlit_webrtc import RTCConfiguration, VideoProcessorBase, webrtc_streamer
 
@@ -7,7 +9,7 @@ from sleep_detection_alarm import SleepDrivingAlarmOpenCV
 st.set_page_config(page_title="Sleep Driving Alarm", layout="centered")
 st.title("Sleep Driving Alarm (Live Web Demo)")
 
-mode = st.selectbox("Mode", ["driving", "study"])
+mode = st.selectbox("Mode", ["driving", "study"], key="alarm_mode")
 
 RTC_CONFIGURATION = RTCConfiguration(
     {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
@@ -16,31 +18,42 @@ RTC_CONFIGURATION = RTCConfiguration(
 
 class AlarmVideoProcessor(VideoProcessorBase):
     def __init__(self) -> None:
-        self.detector = SleepDrivingAlarmOpenCV()
-        if hasattr(self.detector, "current_mode"):
-            self.detector.current_mode = mode
+        self._lock = threading.Lock()
+        self.detector = SleepDrivingAlarmOpenCV(enable_audio=False)
+        self.target_mode = "driving"
+
+    def set_mode(self, new_mode: str) -> None:
+        with self._lock:
+            self.target_mode = new_mode
+
+    def reset_alarm(self) -> None:
+        with self._lock:
+            self.detector.reset_alarm()
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         img = frame.to_ndarray(format="bgr24")
+        if img is None or not isinstance(img, np.ndarray):
+            return frame
 
-        if hasattr(self.detector, "current_mode"):
-            self.detector.current_mode = mode
+        with self._lock:
+            self.detector.set_mode(self.target_mode)
+            processed = self.detector.process_frame(img, mirror=True)
 
-        if hasattr(self.detector, "process_frame"):
-            processed = self.detector.process_frame(img)
-            if processed is not None:
-                img = processed
-        elif hasattr(self.detector, "draw_hud"):
-            drawn = self.detector.draw_hud(img, True)
-            if drawn is not None:
-                img = drawn
-
-        return av.VideoFrame.from_ndarray(img, format="bgr24")
+        return av.VideoFrame.from_ndarray(processed, format="bgr24")
 
 
-webrtc_streamer(
+col1, col2 = st.columns([3, 1])
+with col2:
+    reset_clicked = st.button("Reset Alarm", use_container_width=True)
+
+ctx = webrtc_streamer(
     key="sleep-alarm",
     video_processor_factory=AlarmVideoProcessor,
     rtc_configuration=RTC_CONFIGURATION,
     media_stream_constraints={"video": True, "audio": False},
 )
+
+if ctx.video_processor is not None:
+    ctx.video_processor.set_mode(mode)
+    if reset_clicked:
+        ctx.video_processor.reset_alarm()
