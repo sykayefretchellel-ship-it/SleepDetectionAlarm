@@ -13,36 +13,45 @@ except ImportError:
     HAS_WINSOUND = False
 
 
-def _resolve_cascade_path(filename: str) -> str:
-    candidates = []
+def _load_cascade_classifier(filename: str) -> cv2.CascadeClassifier:
+    """Load a Haar cascade XML from bundled project files first, then OpenCV paths."""
+    project_dir = Path(__file__).resolve().parent
+    candidates = [
+        project_dir / filename,
+        project_dir / "cascades" / filename,
+    ]
 
     cv2_data = getattr(cv2, "data", None)
     haarcascades_dir = getattr(cv2_data, "haarcascades", None)
     if haarcascades_dir:
         candidates.append(Path(haarcascades_dir) / filename)
 
-    project_dir = Path(__file__).resolve().parent
     candidates.extend([
-        project_dir / filename,
-        project_dir / "cascades" / filename,
         Path("/usr/share/opencv4/haarcascades") / filename,
         Path("/usr/share/opencv/haarcascades") / filename,
     ])
 
     for path in candidates:
         if path.is_file():
-            return str(path)
+            cascade = cv2.CascadeClassifier()
+            if cascade.load(str(path)) and not cascade.empty():
+                return cascade
 
     if hasattr(cv2, "samples") and hasattr(cv2.samples, "findFile"):
         for rel in (f"haarcascades/{filename}", filename):
             try:
                 resolved = cv2.samples.findFile(rel)
                 if resolved and Path(resolved).is_file():
-                    return resolved
+                    cascade = cv2.CascadeClassifier()
+                    if cascade.load(resolved) and not cascade.empty():
+                        return cascade
             except Exception:
                 pass
 
-    return str(candidates[0]) if candidates else filename
+    raise RuntimeError(
+        f"Failed to load OpenCV Haar cascade '{filename}'. "
+        f"Place it next to sleep_detection_alarm.py and push to GitHub."
+    )
 
 
 class SleepDrivingAlarmOpenCV:
@@ -70,17 +79,8 @@ class SleepDrivingAlarmOpenCV:
         self.running = True
         self.alarm_thread = None
 
-        face_xml = _resolve_cascade_path("haarcascade_frontalface_default.xml")
-        eye_xml = _resolve_cascade_path("haarcascade_eye_tree_eyeglasses.xml")
-
-        self.face_cascade = cv2.CascadeClassifier(face_xml)
-        self.eye_cascade = cv2.CascadeClassifier(eye_xml)
-
-        if self.face_cascade.empty() or self.eye_cascade.empty():
-            raise RuntimeError(
-                f"Failed to load OpenCV Haar Cascade XML classifiers "
-                f"(face='{face_xml}', eye='{eye_xml}')."
-            )
+        self.face_cascade = _load_cascade_classifier("haarcascade_frontalface_default.xml")
+        self.eye_cascade = _load_cascade_classifier("haarcascade_eye_tree_eyeglasses.xml")
 
     def _alarm_loop(self):
         """Background thread that plays pulsing waking alarm tones while active."""
@@ -200,16 +200,13 @@ class SleepDrivingAlarmOpenCV:
 
     def process_frame(self, frame: np.ndarray, mirror: bool = True) -> np.ndarray:
         """Processes a single BGR frame for web/embedded callers without cv2.imshow."""
-        if frame is None or frame.size == 0:
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
             return frame
 
         output = cv2.flip(frame, 1) if mirror else frame.copy()
 
         now = time.time()
-        if self.last_frame_time is None:
-            dt = 0.0
-        else:
-            dt = min(1.0, max(0.0, now - self.last_frame_time))
+        dt = 0.0 if self.last_frame_time is None else min(1.0, max(0.0, now - self.last_frame_time))
         self.last_frame_time = now
 
         gray = cv2.cvtColor(output, cv2.COLOR_BGR2GRAY)
@@ -267,7 +264,6 @@ class SleepDrivingAlarmOpenCV:
 
         print("[INFO] OpenCV Sleep Driving Alarm started.")
         print("[CONTROLS] Press 'M' to switch Driving/Study mode, 'R' to silence alarm, 'Q' to quit.")
-
         self.last_frame_time = time.time()
 
         try:
