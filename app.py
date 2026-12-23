@@ -1,6 +1,6 @@
 import av
 import streamlit as st
-from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
+from streamlit_webrtc import RTCConfiguration, VideoProcessorBase, webrtc_streamer
 
 from sleep_detection_alarm import SleepDrivingAlarmOpenCV
 
@@ -8,6 +8,10 @@ st.set_page_config(page_title="Sleep Driving Alarm", layout="centered")
 st.title("Sleep Driving Alarm (Live Web Demo)")
 
 mode = st.selectbox("Mode", ["driving", "study"])
+
+RTC_CONFIGURATION = RTCConfiguration(
+    {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
+)
 
 
 class AlarmVideoProcessor(VideoProcessorBase):
@@ -22,8 +26,6 @@ class AlarmVideoProcessor(VideoProcessorBase):
         if hasattr(self.detector, "current_mode"):
             self.detector.current_mode = mode
 
-        # Match this call to the frame method in SleepDrivingAlarmOpenCV
-        # (avoid calling cv2.VideoCapture or cv2.imshow inside recv)
         if hasattr(self.detector, "process_frame"):
             processed = self.detector.process_frame(img)
             if processed is not None:
@@ -39,5 +41,6 @@ class AlarmVideoProcessor(VideoProcessorBase):
 webrtc_streamer(
     key="sleep-alarm",
     video_processor_factory=AlarmVideoProcessor,
+    rtc_configuration=RTC_CONFIGURATION,
     media_stream_constraints={"video": True, "audio": False},
 )
